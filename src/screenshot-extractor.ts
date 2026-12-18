@@ -1,12 +1,13 @@
-import { spawn } from "child_process";
+import { spawn, execFile as execFileCallback } from "child_process";
 import { promisify } from "util";
-import { exec as execCallback } from "child_process";
 import * as fs from "fs/promises";
 import * as path from "path";
 import * as os from "os";
-import { extractVideoId, type Resolution } from "./validators.js";
+import { extractVideoId, canonicalYouTubeUrl, type Resolution } from "./validators.js";
 
-const exec = promisify(execCallback);
+// execFile runs programs directly, without a shell, so arguments are never
+// interpreted as shell syntax.
+const execFile = promisify(execFileCallback);
 
 // Resolution to height mapping
 const RESOLUTION_MAP: Record<Resolution, number | null> = {
@@ -56,7 +57,7 @@ export class ScreenshotExtractor {
   async checkDependencies(): Promise<void> {
     // Check yt-dlp
     try {
-      const { stdout: ytdlpOut } = await exec("which yt-dlp");
+      const { stdout: ytdlpOut } = await execFile("which", ["yt-dlp"]);
       this.ytdlpPath = ytdlpOut.trim();
     } catch {
       throw new DependencyError(
@@ -67,7 +68,7 @@ export class ScreenshotExtractor {
 
     // Check ffmpeg
     try {
-      const { stdout: ffmpegOut } = await exec("which ffmpeg");
+      const { stdout: ffmpegOut } = await execFile("which", ["ffmpeg"]);
       this.ffmpegPath = ffmpegOut.trim();
     } catch {
       throw new DependencyError(
@@ -91,12 +92,34 @@ export class ScreenshotExtractor {
     // Get target height for yt-dlp format selection
     const targetHeight = RESOLUTION_MAP[resolution] ?? 1080;
 
-    // Get direct video stream URL from yt-dlp
-    const { stdout: streamUrl } = await exec(
-      `${this.ytdlpPath} -f "bestvideo[height<=${targetHeight}]/best[height<=${targetHeight}]" -g "${youtubeUrl}" 2>/dev/null | head -1`
-    );
+    // Get direct video stream URL from yt-dlp. The URL is rebuilt from the
+    // video ID and passed after "--", so it cannot be read as shell syntax or
+    // as a yt-dlp option.
+    let streamUrl = "";
+    try {
+      const { stdout } = await execFile(
+        this.ytdlpPath!,
+        [
+          "-f",
+          `bestvideo[height<=${targetHeight}]/best[height<=${targetHeight}]`,
+          "-g",
+          "--",
+          canonicalYouTubeUrl(youtubeUrl),
+        ],
+        { maxBuffer: 10 * 1024 * 1024 }
+      );
+      streamUrl = stdout.split("\n")[0] ?? "";
+    } catch {
+      streamUrl = "";
+    }
 
     const videoStreamUrl = streamUrl.trim();
+    if (videoStreamUrl && !/^https?:\/\//.test(videoStreamUrl)) {
+      throw new ScreenshotExtractionError(
+        "yt-dlp returned an unexpected stream URL",
+        timestampSeconds
+      );
+    }
     if (!videoStreamUrl) {
       throw new ScreenshotExtractionError(
         "Failed to get video stream URL",

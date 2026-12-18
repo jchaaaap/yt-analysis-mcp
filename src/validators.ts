@@ -3,10 +3,47 @@ import { z } from "zod";
 const YOUTUBE_URL_REGEX =
   /^https?:\/\/(?:www\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)[\w-]+/;
 
+// Characters that have no business in a YouTube URL and could be abused if the
+// URL ever reaches a shell or a command line: whitespace, quotes, backslashes,
+// shell metacharacters and control characters.
+const UNSAFE_URL_CHARS = /[\s"'`\\$;|<>(){}!*\x00-\x1f\x7f]/;
+
+const VIDEO_ID_REGEX = /^[\w-]+$/;
+
+function isSafeYouTubeUrl(url: string): boolean {
+  if (!YOUTUBE_URL_REGEX.test(url) || UNSAFE_URL_CHARS.test(url)) {
+    return false;
+  }
+  try {
+    const id = videoIdFromParsedUrl(new URL(url));
+    return id !== null && VIDEO_ID_REGEX.test(id);
+  } catch {
+    return false;
+  }
+}
+
+function videoIdFromParsedUrl(urlObj: URL): string | null {
+  if (urlObj.hostname === "youtu.be") {
+    return urlObj.pathname.slice(1);
+  }
+  if (
+    urlObj.hostname === "www.youtube.com" ||
+    urlObj.hostname === "youtube.com"
+  ) {
+    if (urlObj.pathname === "/watch") {
+      return urlObj.searchParams.get("v");
+    }
+    if (urlObj.pathname.startsWith("/shorts/")) {
+      return urlObj.pathname.split("/")[2] ?? null;
+    }
+  }
+  return null;
+}
+
 export const YouTubeUrlSchema = z
   .string()
   .trim()
-  .refine((url) => YOUTUBE_URL_REGEX.test(url), {
+  .refine((url) => isSafeYouTubeUrl(url), {
     message:
       "Invalid YouTube URL. Expected format: youtube.com/watch?v=ID, youtu.be/ID, or youtube.com/shorts/ID",
   });
@@ -64,24 +101,17 @@ export function validateYouTubeUrl(url: string): string {
 
 export function extractVideoId(url: string): string {
   const validUrl = validateYouTubeUrl(url);
-  const urlObj = new URL(validUrl);
-
-  if (urlObj.hostname === "youtu.be") {
-    return urlObj.pathname.slice(1);
+  const videoId = videoIdFromParsedUrl(new URL(validUrl));
+  if (videoId && VIDEO_ID_REGEX.test(videoId)) {
+    return videoId;
   }
-
-  if (
-    urlObj.hostname === "www.youtube.com" ||
-    urlObj.hostname === "youtube.com"
-  ) {
-    if (urlObj.pathname === "/watch") {
-      const videoId = urlObj.searchParams.get("v");
-      if (videoId) return videoId;
-    }
-    if (urlObj.pathname.startsWith("/shorts/")) {
-      return urlObj.pathname.split("/")[2];
-    }
-  }
-
   throw new Error(`Cannot extract video ID from: ${url}`);
+}
+
+/**
+ * Rebuild a clean watch URL from the video ID alone, so nothing else from the
+ * caller's input reaches external tools.
+ */
+export function canonicalYouTubeUrl(url: string): string {
+  return `https://www.youtube.com/watch?v=${extractVideoId(url)}`;
 }
