@@ -5,6 +5,7 @@ import {
   YouTubeUrlSchema,
   SummarizeInputSchema,
   AskInputSchema,
+  canonicalYouTubeUrl,
 } from "../src/validators.js";
 
 describe("YouTubeUrlSchema", () => {
@@ -174,5 +175,36 @@ describe("AskInputSchema", () => {
       question: "What is this about?",
     };
     expect(() => AskInputSchema.parse(input)).toThrow();
+  });
+});
+
+describe("URL injection hardening", () => {
+  const attacks = [
+    'https://youtu.be/abc"; touch /tmp/pwned; echo "',
+    "https://youtu.be/abc$(touch /tmp/pwned)",
+    "https://youtu.be/abc`touch /tmp/pwned`",
+    "https://youtube.com/watch?v=abc;rm -rf ~",
+    "https://youtube.com/watch?v=abc|cat /etc/passwd",
+    "https://youtube.com/watch?v=abc&x=1 --exec touch",
+    "https://youtu.be/abc\nwhoami",
+    "https://youtube.com/watch?v=abc' 'x",
+  ];
+
+  for (const url of attacks) {
+    it(`rejects ${JSON.stringify(url)}`, () => {
+      expect(YouTubeUrlSchema.safeParse(url).success).toBe(false);
+    });
+  }
+
+  it("still accepts URLs with extra query parameters", () => {
+    expect(
+      YouTubeUrlSchema.safeParse("https://youtube.com/watch?v=abc123&t=60").success
+    ).toBe(true);
+  });
+
+  it("rebuilds a canonical URL from the video ID only", () => {
+    expect(canonicalYouTubeUrl("https://youtu.be/dQw4w9WgXcQ?si=xyz")).toBe(
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    );
   });
 });
